@@ -1,5 +1,5 @@
 /**
- * Cubiku Base Game v80 — 3D Sudoku frontend (Logic-graded difficulty + Base64URL Sharing + Tap-to-Hide Timer + Variant Select)
+ * Cubiku Base Game v82 — 3D Sudoku frontend (Logic-graded difficulty + Base64URL Sharing + Tap-to-Hide Timer + Variant Select + Muscle-Memory Shortcuts)
  */
 
 const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -1516,7 +1516,7 @@ function removeDraftFromPeers(z, row, col, digit) {
     }
 }
 
-function fillCell(z, row, col, digitStr) {
+function fillCell(z, row, col, digitStr, forcePencil = false) {
   if (isGameComplete) return; 
   if (clueSet.has(`${z},${row},${col}`)) return;
 
@@ -1560,7 +1560,7 @@ function fillCell(z, row, col, digitStr) {
       return;
   }
 
-  if (pencilMode) {
+  if (pencilMode || forcePencil) {
       if (state[z][row][col] !== 0) return; 
       
       undoStack.push({ type: 'draft', z, row, col, before: beforeDrafts });
@@ -1592,7 +1592,7 @@ function fillCell(z, row, col, digitStr) {
   checkAutoComplete();
 }
 
-function applyToSelection(digitStr) {
+function applyToSelection(digitStr, forcePencil = false) {
   if (isGameComplete || selectedCells.size === 0) return;
 
   const targets = Array.from(selectedCells)
@@ -1603,7 +1603,7 @@ function applyToSelection(digitStr) {
 
   if (targets.length === 1) {
     const [z, row, col] = targets[0];
-    fillCell(z, row, col, digitStr);
+    fillCell(z, row, col, digitStr, forcePencil);
     return;
   }
 
@@ -1629,7 +1629,7 @@ function applyToSelection(digitStr) {
     return;
   }
 
-  if (!pencilMode) {
+  if (!pencilMode && !forcePencil) {
     showMessage("Enable Pencil to enter candidates.", "info");
     return;
   }
@@ -1866,6 +1866,22 @@ function handleGlobalPointerUp() {
   dragStartKey = null;
 }
 
+const SHIFT_DIGIT_SYMBOLS = {
+  '!': '1', '@': '2', '#': '3', '$': '4', '%': '5',
+  '^': '6', '&': '7', '*': '8', '(': '9'
+};
+
+function getDigitFromKeyEvent(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return null;
+  if (/^[1-9]$/.test(e.key)) return e.key;
+  if (e.shiftKey) {
+    if (/^Digit([1-9])$/.test(e.code)) return e.code.slice(5);
+    if (/^Numpad([1-9])$/.test(e.code)) return e.code.slice(6);
+    if (SHIFT_DIGIT_SYMBOLS[e.key]) return SHIFT_DIGIT_SYMBOLS[e.key];
+  }
+  return null;
+}
+
 function onCellKeydown(e) {
   const el = e.currentTarget;
   const z = Number(el.dataset.z);
@@ -1883,18 +1899,21 @@ function onCellKeydown(e) {
     return;
   }
 
-  if (/^[1-9]$/.test(e.key)) {
+  const digit = getDigitFromKeyEvent(e);
+  if (digit) {
     e.preventDefault();
+    const forcePencil = e.shiftKey;
+    const usePencil = pencilMode || forcePencil;
     if (selectedCells.size > 0) {
-      applyToSelection(e.key);
-      if (!stickyKeysEnabled && !pencilMode && selectedCells.size === 1) {
+      applyToSelection(digit, forcePencil);
+      if (!stickyKeysEnabled && !usePencil && selectedCells.size === 1) {
         clearSelection();
       } else {
         renderSelection();
       }
     } else if (!clueSet.has(`${z},${row},${col}`)) {
-      fillCell(z, row, col, e.key);
-      if (!stickyKeysEnabled && !pencilMode) {
+      fillCell(z, row, col, digit, forcePencil);
+      if (!stickyKeysEnabled && !usePencil) {
         clearSelection();
       }
     }
@@ -2385,16 +2404,45 @@ async function init() {
   }
 
   document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-          const modal = document.getElementById('rules-modal');
-          if (modal && !modal.classList.contains('hidden')) {
-              closeRulesModal();
-              return;
-          }
+      const modal = document.getElementById('rules-modal');
+      const isModalOpen = modal && !modal.classList.contains('hidden');
+
+      if (e.key === 'Escape' && isModalOpen) {
+          closeRulesModal();
+          return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
           e.preventDefault();
           undoLastAction();
+          return;
+      }
+
+      if (isModalOpen || isGameComplete) return;
+      if (e.target.closest('input, select, textarea, #timer-bar, #settings-panel')) return;
+
+      if ((e.code === 'Space' || e.key === ' ') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          if (!e.repeat) {
+              pencilMode = !pencilMode;
+              updateKeyboardUI();
+              if (selectedCells.size > 0) renderSelection();
+          }
+          return;
+      }
+
+      if (!e.target.closest('.cell') && selectedCells.size > 0) {
+          const digit = getDigitFromKeyEvent(e);
+          if (digit) {
+              e.preventDefault();
+              const forcePencil = e.shiftKey;
+              const usePencil = pencilMode || forcePencil;
+              applyToSelection(digit, forcePencil);
+              if (!stickyKeysEnabled && !usePencil && selectedCells.size === 1) {
+                  clearSelection();
+              } else {
+                  renderSelection();
+              }
+          }
       }
   });
 
