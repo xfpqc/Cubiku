@@ -1,5 +1,5 @@
 /* =========================================================
-   Cubiku v80 — Midnight Slate & Paper Light Mode + Share & Variant Select
+   Cubiku v81 — Midnight Slate & Paper Light Mode + Fiendish Tier
    ========================================================= */
 
 *, *::before, *::after {
@@ -421,7 +421,7 @@ h1 {
   border-radius: 14px;
   display: flex;
   flex-direction: column;
-  width: 230px;
+  width: 235px;
   max-height: 75vh;
   overflow-y: auto;
   box-shadow: var(--panel-shadow);
@@ -438,7 +438,7 @@ h1 {
 @media (max-width: 599px) {
   .settings-panel {
     right: -10px;
-    width: 240px;
+    width: 245px;
   }
 }
 
@@ -470,7 +470,7 @@ h1 {
 .select-wrapper {
   position: relative;
   display: inline-block;
-  width: 110px;
+  width: 120px;
 }
 
 .select-wrapper select {
@@ -483,7 +483,7 @@ h1 {
   font-family: inherit;
   font-weight: 600;
   font-size: 0.75rem;
-  padding: 0.35rem 1.5rem;
+  padding: 0.35rem 1.35rem 0.35rem 0.95rem;
   width: 100%;
   border-radius: 8px;
   cursor: pointer;

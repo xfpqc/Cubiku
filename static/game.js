@@ -1,5 +1,5 @@
 /**
- * Cubiku Base Game v79 — 3D Sudoku frontend (Base64URL Sharing + Tap-to-Hide Timer + Variant Select)
+ * Cubiku Base Game v80 — 3D Sudoku frontend (Logic-graded difficulty + Base64URL Sharing + Tap-to-Hide Timer + Variant Select)
  */
 
 const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -35,16 +35,6 @@ function decodeCubikuBoard(code) {
   return digits;
 }
 
-function inferDifficultyFromDigits(digits) {
-  let clues = 0;
-  for (let i = 0; i < digits.length; i++) {
-    if (digits[i] !== '0') clues++;
-  }
-  if (clues >= 12) return 'easy';
-  if (clues >= 10) return 'medium';
-  return 'hard';
-}
-
 function shuffleArray(array) {
   for (let i = array.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -64,6 +54,365 @@ function isValid(grid, x, y, z, num, n = 3) {
   return true;
 }
 
+// =====================================================================
+// CUBIKU 3D HUMAN-LOGIC GRADER (Standard variant)
+// Cells are flat indices i = 9z + 3y + x. Planes 0-2: z, 3-5: y, 6-8: x.
+// =====================================================================
+
+const CUBE = (() => {
+  const coords = [];
+  for (let i = 0; i < 27; i++) coords.push([Math.floor(i / 9), Math.floor(i / 3) % 3, i % 3]);
+  const idx = (z, y, x) => 9 * z + 3 * y + x;
+
+  const planes = [];               // planes[p] = 9 cell indices
+  for (let a = 0; a < 3; a++) {
+    for (let k = 0; k < 3; k++) {
+      const cells = [];
+      for (let i = 0; i < 27; i++) if (coords[i][a] === k) cells.push(i);
+      planes.push(cells);
+    }
+  }
+  const planeOf = (axis, k) => 3 * axis + k;
+
+  const isPeer = Array.from({ length: 27 }, () => new Uint8Array(27));
+  const peers = [];
+  for (let i = 0; i < 27; i++) {
+    const list = [];
+    for (let j = 0; j < 27; j++) {
+      if (i === j) continue;
+      const [a, b, c] = coords[i], [d, e, f] = coords[j];
+      if (a === d || b === e || c === f) { list.push(j); isPeer[i][j] = 1; }
+    }
+    peers.push(list);
+  }
+
+  // 36 transversals: one cell per z-slice, all y distinct, all x distinct.
+  const perms = [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+  const transversals = [];
+  for (const sy of perms) for (const sx of perms) {
+    transversals.push([idx(0, sy[0], sx[0]), idx(1, sy[1], sx[1]), idx(2, sy[2], sx[2])]);
+  }
+
+  return { coords, idx, planes, planeOf, peers, isPeer, transversals };
+})();
+
+const STD_TIER_NAMES = ['Given', 'Easy', 'Medium', 'Hard', 'Fiendish'];
+
+function bitCount9(m) { let c = 0; m &= 0x1ff; while (m) { m &= m - 1; c++; } return c; }
+function lowDigit(m) { return 31 - Math.clz32(m & -m) + 1; }
+
+/**
+ * Human-style 3D logic solver for Standard Cubiku.
+ * @param {number[][][]|number[]|string} puzzle 3D grid, flat 27 array, or 27-digit string (0 = empty)
+ * @param {number} maxAllowedTier highest technique tier the solver may use (1..4)
+ * @returns {{solved:boolean, valid:boolean, maxTier:number, score:number, counts:Object, grid:Int8Array}}
+ *
+ * Tier 1 Easy     : naked singles, hidden singles inside a visible z-slice
+ * Tier 2 Medium   : hidden singles in depth (y / x) planes, plane–line intersections
+ * Tier 3 Hard     : naked/hidden pairs & triples in any plane, 3D XY-Wing
+ * Tier 4 Fiendish : XYZ-Wing, digit pattern overlay (36 transversal templates)
+ * (A 2-plane "3D X-Wing" is deliberately absent: with only three parallel planes it is
+ *  exactly a plane–line intersection on the complementary plane, i.e. already Tier 2.)
+ * Every rule is sound: it never removes the true digit of a uniquely solvable puzzle,
+ * so `solved === true` also proves uniqueness.
+ */
+function solveStandardLogically(puzzle, maxAllowedTier = 4) {
+  const grid = new Int8Array(27);
+  const cands = new Uint16Array(27).fill(0x1ff);
+  const counts = {};
+  let maxTier = 0, score = 0, broken = false;
+
+  const flat = typeof puzzle === 'string'
+    ? Array.from(puzzle, ch => Number(ch) || 0)
+    : (Array.isArray(puzzle[0]) ? puzzle.flat(2) : Array.from(puzzle));
+
+  function place(i, d) {
+    if (grid[i] !== 0) { if (grid[i] !== d) broken = true; return; }
+    const bit = 1 << (d - 1);
+    if (!(cands[i] & bit)) { broken = true; return; }
+    grid[i] = d; cands[i] = 0;
+    for (const p of CUBE.peers[i]) cands[p] &= ~bit;
+  }
+  function eliminate(i, bits) {
+    if (grid[i] !== 0 || !(cands[i] & bits)) return false;
+    cands[i] &= ~bits;
+    if (cands[i] === 0) broken = true;
+    return true;
+  }
+  function credit(name, tier, weight) {
+    counts[name] = (counts[name] || 0) + 1;
+    score += weight;
+    if (tier > maxTier) maxTier = tier;
+    return true;
+  }
+
+  for (let i = 0; i < 27; i++) if (flat[i] > 0) place(i, flat[i]);
+  if (broken) return { solved: false, valid: false, maxTier: 0, score: 0, counts, grid };
+
+  // ---------- techniques (each returns true on progress) ----------
+  function nakedSingle() {
+    let hit = false;
+    for (let i = 0; i < 27; i++) {
+      if (grid[i] === 0) {
+        if (cands[i] === 0) { broken = true; return false; }
+        if ((cands[i] & (cands[i] - 1)) === 0) { place(i, lowDigit(cands[i])); hit = credit('nakedSingle', 1, 1); }
+      }
+    }
+    return hit;
+  }
+
+  function hiddenSingle(planeFrom, planeTo, name, tier, weight) {
+    for (let p = planeFrom; p < planeTo; p++) {
+      const cells = CUBE.planes[p];
+      let placed = 0;
+      for (const i of cells) if (grid[i]) placed |= 1 << (grid[i] - 1);
+      for (let d = 1; d <= 9; d++) {
+        const bit = 1 << (d - 1);
+        if (placed & bit) continue;
+        let n = 0, at = -1;
+        for (const i of cells) if (cands[i] & bit) { n++; at = i; }
+        if (n === 0) { broken = true; return false; }
+        if (n === 1) { place(at, d); return credit(name, tier, weight); }
+      }
+    }
+    return false;
+  }
+
+  // Plane–line intersection: if digit d in plane P is confined to one line L = P ∩ Q,
+  // d cannot appear in Q outside L.
+  function intersection() {
+    for (let p = 0; p < 9; p++) {
+      const axis = Math.floor(p / 3), k = p % 3;
+      for (let d = 1; d <= 9; d++) {
+        const bit = 1 << (d - 1);
+        const withD = CUBE.planes[p].filter(i => cands[i] & bit);
+        if (withD.length < 2) continue;
+        for (let b = 0; b < 3; b++) {
+          if (b === axis) continue;
+          const v = CUBE.coords[withD[0]][b];
+          if (!withD.every(i => CUBE.coords[i][b] === v)) continue;
+          let hit = false;
+          for (const j of CUBE.planes[CUBE.planeOf(b, v)]) {
+            if (CUBE.coords[j][axis] !== k && eliminate(j, bit)) hit = true;
+          }
+          if (hit) return credit('intersection', 2, 4);
+        }
+      }
+    }
+    return false;
+  }
+
+  function nakedSubset(size) {
+    for (let p = 0; p < 9; p++) {
+      const empt = CUBE.planes[p].filter(i => grid[i] === 0);
+      if (empt.length <= size) continue;
+      const pick = (start, chosen, union) => {
+        if (chosen.length === size) {
+          if (bitCount9(union) !== size) return false;
+          let hit = false;
+          for (const j of empt) if (!chosen.includes(j) && eliminate(j, union)) hit = true;
+          return hit;
+        }
+        for (let s = start; s < empt.length; s++) {
+          const u = union | cands[empt[s]];
+          if (bitCount9(cands[empt[s]]) > size || bitCount9(u) > size) continue;
+          chosen.push(empt[s]);
+          const r = pick(s + 1, chosen, u);
+          chosen.pop();
+          if (r) return true;
+        }
+        return false;
+      };
+      if (pick(0, [], 0)) return credit(size === 2 ? 'nakedPair' : 'nakedTriple', 3, size === 2 ? 6 : 8);
+    }
+    return false;
+  }
+
+  function hiddenSubset(size) {
+    for (let p = 0; p < 9; p++) {
+      const cells = CUBE.planes[p];
+      const empt = cells.filter(i => grid[i] === 0);
+      if (empt.length <= size) continue;
+      const digitCells = [];   // digit -> 9-bit mask of positions within empt
+      const free = [];
+      for (let d = 1; d <= 9; d++) {
+        let m = 0;
+        empt.forEach((i, pos) => { if (cands[i] & (1 << (d - 1))) m |= 1 << pos; });
+        if (m) { digitCells[d] = m; free.push(d); }
+      }
+      const pick = (start, digits, posUnion) => {
+        if (digits.length === size) {
+          if (bitCount9(posUnion) !== size) return false;
+          let keep = 0; for (const d of digits) keep |= 1 << (d - 1);
+          let hit = false;
+          empt.forEach((i, pos) => { if ((posUnion >> pos) & 1) { if (eliminate(i, cands[i] & ~keep)) hit = true; } });
+          return hit;
+        }
+        for (let s = start; s < free.length; s++) {
+          const u = posUnion | digitCells[free[s]];
+          if (bitCount9(u) > size) continue;
+          digits.push(free[s]);
+          const r = pick(s + 1, digits, u);
+          digits.pop();
+          if (r) return true;
+        }
+        return false;
+      };
+      if (pick(0, [], 0)) return credit(size === 2 ? 'hiddenPair' : 'hiddenTriple', 3, size === 2 ? 7 : 9);
+    }
+    return false;
+  }
+
+  function xyWing() {
+    for (let pv = 0; pv < 27; pv++) {
+      if (grid[pv] || bitCount9(cands[pv]) !== 2) continue;
+      const pm = cands[pv];
+      const wings = CUBE.peers[pv].filter(j => !grid[j] && bitCount9(cands[j]) === 2 && bitCount9(cands[j] & pm) === 1);
+      for (let a = 0; a < wings.length; a++) for (let b = a + 1; b < wings.length; b++) {
+        const A = wings[a], B = wings[b];
+        if ((cands[A] & pm) === (cands[B] & pm)) continue;
+        const zA = cands[A] & ~pm, zB = cands[B] & ~pm;
+        if (zA !== zB) continue;
+        let hit = false;
+        for (let t = 0; t < 27; t++) {
+          if (t !== A && t !== B && t !== pv && CUBE.isPeer[t][A] && CUBE.isPeer[t][B] && eliminate(t, zA)) hit = true;
+        }
+        if (hit) return credit('xyWing', 3, 12);
+      }
+    }
+    return false;
+  }
+
+  function xyzWing() {
+    for (let pv = 0; pv < 27; pv++) {
+      if (grid[pv] || bitCount9(cands[pv]) !== 3) continue;
+      const pm = cands[pv];
+      const wings = CUBE.peers[pv].filter(j => !grid[j] && bitCount9(cands[j]) === 2 && (cands[j] & ~pm) === 0);
+      for (let a = 0; a < wings.length; a++) for (let b = a + 1; b < wings.length; b++) {
+        const A = wings[a], B = wings[b];
+        const z = cands[A] & cands[B];
+        if (bitCount9(z) !== 1 || (cands[A] | cands[B]) !== pm) continue;
+        let hit = false;
+        for (let t = 0; t < 27; t++) {
+          if (t !== A && t !== B && t !== pv && CUBE.isPeer[t][A] && CUBE.isPeer[t][B] && CUBE.isPeer[t][pv] && eliminate(t, z)) hit = true;
+        }
+        if (hit) return credit('xyzWing', 4, 16);
+      }
+    }
+    return false;
+  }
+
+  // Pattern overlay: keep only digit-d candidates that lie on at least one complete transversal.
+  function digitTemplates() {
+    for (let d = 1; d <= 9; d++) {
+      const bit = 1 << (d - 1);
+      let cover = 0, valid = 0;
+      for (const T of CUBE.transversals) {
+        if (T.every(i => grid[i] === d || (cands[i] & bit))) {
+          valid++;
+          for (const i of T) cover |= 1 << i;
+        }
+      }
+      if (valid === 0) { broken = true; return false; }
+      let hit = false;
+      for (let i = 0; i < 27; i++) if (!((cover >> i) & 1) && eliminate(i, bit)) hit = true;
+      if (hit) return credit('digitTemplate', 4, 20);
+    }
+    return false;
+  }
+
+  const ladder = [
+    [1, nakedSingle],
+    [1, () => hiddenSingle(0, 3, 'hiddenSingleSlice', 1, 1)],
+    [2, () => hiddenSingle(3, 9, 'hiddenSingleDepth', 2, 2)],
+    [2, intersection],
+    [3, () => nakedSubset(2)],
+    [3, () => hiddenSubset(2)],
+    [3, () => nakedSubset(3)],
+    [3, () => hiddenSubset(3)],
+    [3, xyWing],
+    [4, xyzWing],
+    [4, digitTemplates],
+  ];
+
+  let filled = flat.filter(v => v > 0).length;
+  for (;;) {
+    let progressed = false;
+    for (const [tier, technique] of ladder) {
+      if (tier > maxAllowedTier) break;
+      if (technique()) { progressed = true; break; }
+      if (broken) break;
+    }
+    if (broken || !progressed) break;
+  }
+  filled = 0;
+  for (let i = 0; i < 27; i++) if (grid[i]) filled++;
+  return { solved: !broken && filled === 27, valid: !broken, maxTier, score, counts, grid };
+}
+
+
+/* Difficulty = hardest technique tier the logic solver needs (not the clue count).
+   clueFloor keeps easier tiers generous with givens; removal never goes below it. */
+const STANDARD_DIFFICULTY_SPECS = {
+  easy:     { minTier: 1, maxTier: 1, clueFloor: 11 },
+  medium:   { minTier: 2, maxTier: 2, clueFloor: 9 },
+  hard:     { minTier: 3, maxTier: 3, clueFloor: 8 },
+  fiendish: { minTier: 4, maxTier: 4, clueFloor: 8 }
+};
+const TIER_TO_DIFFICULTY = ['easy', 'easy', 'medium', 'hard', 'fiendish'];
+
+/**
+ * Grades any Standard Cubiku board (3D grid, flat array or 27-digit string).
+ * @returns {{difficulty:string|null, tier:number, score:number, solved:boolean, valid:boolean,
+ *            unique:boolean|null, solution:number[][][]|null}}
+ *  solved=false means the board needs guessing (or has several solutions); unique tells which.
+ */
+function gradeStandardPuzzle(puzzle) {
+  const r = solveStandardLogically(puzzle, 4);
+  const out = { difficulty: null, tier: r.maxTier, score: r.score, solved: r.solved, valid: r.valid, unique: null, solution: null };
+  if (!r.valid) return out;
+  if (r.solved) {
+    out.difficulty = TIER_TO_DIFFICULTY[r.maxTier];
+    out.unique = true;
+    out.solution = Array.from({ length: 3 }, (_, z) =>
+      Array.from({ length: 3 }, (_, y) => Array.from({ length: 3 }, (_, x) => r.grid[9 * z + 3 * y + x])));
+    return out;
+  }
+  const flat = typeof puzzle === 'string' ? Array.from(puzzle, Number) : (Array.isArray(puzzle[0]) ? puzzle.flat(2) : Array.from(puzzle));
+  const g = Array.from({ length: 3 }, (_, z) => Array.from({ length: 3 }, (_, y) => Array.from({ length: 3 }, (_, x) => flat[9 * z + 3 * y + x] || 0)));
+  const count = { val: 0 };
+  solveAndCount(g, 3, count);
+  out.unique = count.val === 1;
+  out.difficulty = 'fiendish';
+  return out;
+}
+
+/* Kept for compatibility with existing callers: now grades by logic, not by clue count. */
+function inferDifficultyFromDigits(digits) {
+  const grade = gradeStandardPuzzle(digits);
+  if (grade.difficulty) return grade.difficulty;
+  let clues = 0;
+  for (let i = 0; i < digits.length; i++) if (digits[i] !== '0') clues++;
+  return clues >= 12 ? 'easy' : (clues >= 10 ? 'medium' : 'hard');
+}
+
+function normalizeDifficulty(diff) {
+  if (STANDARD_DIFFICULTY_SPECS[diff]) return diff;
+  if (diff === 'casual') return 'easy';
+  return 'medium';
+}
+
+function ensureDifficultyOptions() {
+  const sel = document.getElementById('difficulty-select');
+  if (!sel || typeof sel.querySelector !== 'function') return;
+  if (!sel.querySelector('option[value="fiendish"]')) {
+    const opt = document.createElement('option');
+    opt.value = 'fiendish';
+    opt.textContent = 'Fiendish';
+    sel.appendChild(opt);
+  }
+}
+
 function solveAndCount(grid, n = 3, count = { val: 0 }) {
   if (count.val > 1) return;
 
@@ -71,7 +420,7 @@ function solveAndCount(grid, n = 3, count = { val: 0 }) {
       for (let y = 0; y < n; y++) {
           for (let x = 0; x < n; x++) {
               if (grid[z][y][x] === 0) {
-                  for (let num = 1; num <= n * n; num++) {
+                  for (let num = 1; num <= n * n && count.val < 2; num++) {
                       if (isValid(grid, x, y, z, num, n)) {
                           grid[z][y][x] = num;
                           solveAndCount(grid, n, count);
@@ -114,74 +463,64 @@ function generateSolvedGrid(grid, n = 3) {
   return true;
 }
 
+/**
+ * Generates a board that the logic solver finishes using exactly the target tier
+ * (so it is unique and needs no guessing). Givens are removed in random order while the
+ * board stays solvable with techniques up to spec.maxTier; boards that come out easier
+ * than spec.minTier are discarded and retried (typically 1–10 tries, ~2 ms each).
+ */
 function generateUniquePuzzle(n = 3, difficulty = 'medium') {
-  const grid = Array.from({ length: n }, () =>
-      Array.from({ length: n }, () => Array(n).fill(0))
-  );
-  
-  let generated = false;
-  let safetyLimit = 0;
-  while (!generated && safetyLimit < 10) {
-      safetyLimit++;
-      grid.forEach(z => z.forEach(y => y.fill(0)));
-      generated = generateSolvedGrid(grid, n);
+  const spec = STANDARD_DIFFICULTY_SPECS[normalizeDifficulty(difficulty)];
+  const deadline = performance.now() + 1500;
+  let best = null;
+
+  for (let attempt = 0; attempt < 500; attempt++) {
+    if (best && performance.now() > deadline) break;
+
+    const grid = Array.from({ length: n }, () => Array.from({ length: n }, () => Array(n).fill(0)));
+    generateSolvedGrid(grid, n);
+    const solution = grid.flat(2);
+    const puzzle = solution.slice();
+    let clueCount = 27;
+
+    for (const i of shuffleArray([...Array(27).keys()])) {
+      if (clueCount <= spec.clueFloor) break;
+      const backup = puzzle[i];
+      puzzle[i] = 0;
+      if (solveStandardLogically(puzzle, spec.maxTier).solved) clueCount--;
+      else puzzle[i] = backup;
+    }
+
+    const logic = solveStandardLogically(puzzle, spec.maxTier);
+    if (!logic.solved) continue;
+    const gap = spec.minTier - logic.maxTier;
+    if (!best || gap < best.gap) best = { gap, puzzle: puzzle.slice(), solution, logic };
+    if (gap <= 0) break;
   }
 
-  const solvedCopy = JSON.parse(JSON.stringify(grid));
-
-  let cells = [];
-  for (let z = 0; z < n; z++) {
-      for (let y = 0; y < n; y++) {
-          for (let x = 0; x < n; x++) {
-              cells.push({ z, y, x });
-          }
-      }
-  }
-  shuffleArray(cells);
-
-  const targetMinClues = difficulty === 'easy' ? 12 : (difficulty === 'medium' ? 10 : 8);
-  let currentClues = n * n * n;
-
-  for (const { z, y, x } of cells) {
-      if (currentClues <= targetMinClues && difficulty !== 'hard') break;
-
-      const backup = grid[z][y][x];
-      grid[z][y][x] = 0;
-
-      const gridCopy = JSON.parse(JSON.stringify(grid));
-      const solutions = { val: 0 };
-      solveAndCount(gridCopy, n, solutions);
-
-      if (solutions.val !== 1) {
-          grid[z][y][x] = backup; 
-      } else {
-          currentClues--;
-      }
-  }
-  
+  const to3D = flat => Array.from({ length: n }, (_, z) =>
+    Array.from({ length: n }, (_, y) => Array.from({ length: n }, (_, x) => flat[9 * z + 3 * y + x])));
+  const outGrid = to3D(best.puzzle);
   const clues = [];
-  for (let z = 0; z < n; z++) {
-      for (let y = 0; y < n; y++) {
-          for (let x = 0; x < n; x++) {
-              const v = grid[z][y][x];
-              if (v !== 0) clues.push([z, y, x, v]);
-          }
-      }
-  }
-  return { grid, clues, solvedGrid: solvedCopy };
+  for (let z = 0; z < n; z++)
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++)
+        if (outGrid[z][y][x] !== 0) clues.push([z, y, x, outGrid[z][y][x]]);
+
+  return {
+    grid: outGrid,
+    clues,
+    solvedGrid: to3D(best.solution),
+    tier: best.logic.maxTier,
+    score: best.logic.score,
+    difficulty: TIER_TO_DIFFICULTY[best.logic.maxTier]
+  };
 }
 
 function generateGame(difficulty = 'medium') {
-  let attempts = 0;
-  let bestClues = null;
-  while (attempts < 15) {
-      attempts++;
-      const { clues, solvedGrid: candidateSolved } = generateUniquePuzzle(3, difficulty);
-      bestClues = clues;
-      solvedGrid = candidateSolved;
-      return clues; 
-  }
-  return bestClues;
+  const { clues, solvedGrid: candidateSolved } = generateUniquePuzzle(3, difficulty);
+  solvedGrid = candidateSolved;
+  return clues;
 }
 
 function check3SSC(grid, n = 3) {
@@ -301,13 +640,14 @@ const TUT_HOLES = [
 
 const STATS_STORAGE_KEY = 'cubiku_stats_v2';
 const STATS_BACKUP_KEY  = 'cubiku_stats_backup';
-const DIFFICULTY_KEYS   = ['easy', 'medium', 'hard'];
+const DIFFICULTY_KEYS   = ['easy', 'medium', 'hard', 'fiendish'];
 
 function createDefaultStats() {
   return {
     easy:   { wins: 0, bestTime: null, totalTime: 0, lastTime: null },
     medium: { wins: 0, bestTime: null, totalTime: 0, lastTime: null },
-    hard:   { wins: 0, bestTime: null, totalTime: 0, lastTime: null }
+    hard:   { wins: 0, bestTime: null, totalTime: 0, lastTime: null },
+    fiendish: { wins: 0, bestTime: null, totalTime: 0, lastTime: null }
   };
 }
 
@@ -381,6 +721,7 @@ function savePreferences() {
 }
 
 function loadPreferences() {
+  ensureDifficultyOptions();
   const savedPrefs = localStorage.getItem('cubiku_prefs');
   if (savedPrefs) {
     try {
@@ -388,7 +729,7 @@ function loadPreferences() {
       currentTheme = prefs.theme || "cyan";
       currentColorMode = prefs.mode || "light";
       stickyKeysEnabled = !!prefs.sticky;
-      currentDifficulty = prefs.difficulty || "medium";
+      currentDifficulty = normalizeDifficulty(prefs.difficulty || "medium");
       timerHidden = !!prefs.timerHidden;
       
       document.body.setAttribute('data-theme', currentTheme);
@@ -578,7 +919,7 @@ function loadGame() {
     initialGrid = data.initialGrid || emptyGrid();
     solvedGrid = data.solvedGrid || computeSolutionGrid();
     clueSet = new Set(data.clues);
-    currentDifficulty = data.difficulty || "medium";
+    currentDifficulty = normalizeDifficulty(data.difficulty || "medium");
     timerSeconds = data.timer;
     undoStack = [];
     isGameComplete = false; 
@@ -770,9 +1111,10 @@ function copyTextFallback(text) {
 
 async function sharePuzzle() {
   const code = encodeCubikuBoard(initialGrid);
-  const shareUrl = `${window.location.origin}${window.location.pathname}?p=${code}`;
+  const query = `?p=${code}&d=${encodeURIComponent(normalizeDifficulty(currentDifficulty))}`;
+  const shareUrl = `${window.location.origin}${window.location.pathname}${query}`;
 
-  window.history.replaceState({}, document.title, `?p=${code}`);
+  window.history.replaceState({}, document.title, query);
 
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -1393,14 +1735,12 @@ function flashConflicts(z, row, col, value) {
   if (!value) return;
   const clashEls = [];
 
-  for (let c = 0; c < 3; c++) {
-    if (c !== col && state[z][row][c] === value) clashEls.push(getCell(z, row, c));
-  }
-  for (let r = 0; r < 3; r++) {
-    if (r !== row && state[z][r][col] === value) clashEls.push(getCell(z, r, col));
-  }
-  for (let oz = 0; oz < 3; oz++) {
-    if (oz !== z && state[oz][row][col] === value) clashEls.push(getCell(oz, row, col));
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      if ((i !== row || j !== col) && state[z][i][j] === value) clashEls.push(getCell(z, i, j));
+      if ((i !== z || j !== col) && state[i][row][j] === value) clashEls.push(getCell(i, row, j));
+      if ((i !== z || j !== row) && state[i][j][col] === value) clashEls.push(getCell(i, j, col));
+    }
   }
 
   clashEls.forEach(el => {
@@ -1732,9 +2072,14 @@ function loadGameFromSeed(seedStr, difficultyStr) {
 
     updateKeyboardUI();
 
-    currentDifficulty = (difficultyStr && DIFFICULTY_KEYS.includes(difficultyStr))
-      ? difficultyStr
-      : inferDifficultyFromDigits(seedStr);
+    /* The logic grade is authoritative (generated boards are labelled by the same grader);
+       the &d= hint is only used for boards that need guessing (legacy / hand-made links). */
+    const grade = gradeStandardPuzzle(seedStr);
+    if (grade.solved) {
+      currentDifficulty = grade.difficulty;
+    } else {
+      currentDifficulty = (difficultyStr && DIFFICULTY_KEYS.includes(difficultyStr)) ? difficultyStr : 'fiendish';
+    }
     
     let index = 0;
     for (let z = 0; z < 3; z++) {
@@ -1751,7 +2096,7 @@ function loadGameFromSeed(seedStr, difficultyStr) {
       }
     }
     
-    solvedGrid = computeSolutionGrid();
+    solvedGrid = grade.solution || computeSolutionGrid();
     const diffSelect = document.getElementById('difficulty-select');
     if (diffSelect) diffSelect.value = currentDifficulty;
 
@@ -1762,7 +2107,13 @@ function loadGameFromSeed(seedStr, difficultyStr) {
     startTimer();
     setLoading(false);
     saveGame();
-    showMessage('Shared puzzle loaded!', 'info');
+    if (grade.unique === false) {
+      showMessage('Shared puzzle loaded — note: it has more than one solution.', 'info');
+    } else if (!grade.solved) {
+      showMessage('Shared puzzle loaded — this one may need trial and error.', 'info');
+    } else {
+      showMessage('Shared puzzle loaded!', 'info');
+    }
 }
 
 async function checkSolution() {
@@ -1975,7 +2326,7 @@ async function init() {
   const diffSelect = document.getElementById('difficulty-select');
   if (diffSelect) {
     diffSelect.addEventListener('change', (e) => {
-      currentDifficulty = e.target.value;
+      currentDifficulty = normalizeDifficulty(e.target.value);
       updateStatsUI();
       savePreferences();
     });
@@ -2092,7 +2443,7 @@ async function init() {
   if (decodedDigits) {
       loadGameFromSeed(decodedDigits, difficultySeed);
       const canonicalCode = encodeCubikuBoard(initialGrid);
-      window.history.replaceState({}, document.title, `?p=${canonicalCode}`);
+      window.history.replaceState({}, document.title, `?p=${canonicalCode}&d=${encodeURIComponent(currentDifficulty)}`);
   } else if (!loadGame()) {
       await newGame();
       if (!localStorage.getItem(WELCOME_SEEN_KEY) && !localStorage.getItem('cubiku_tutorial_complete')) {
