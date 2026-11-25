@@ -1,5 +1,5 @@
 /* =========================================================
-   Cubiku v81 — Midnight Slate & Paper Light Mode + Fiendish Tier
+   Cubiku v82 — Midnight Slate & Paper Light Mode + Fiendish Tier
    ========================================================= */
 
 *, *::before, *::after {
@@ -689,7 +689,8 @@ body[data-mode="dark"] .slider::before {
   flex-wrap: wrap;
   justify-content: center;
   align-content: center;
-  font-size: clamp(0.4rem, 1.6vw, 0.55rem);
+  padding: 1px;
+  font-size: clamp(0.6rem, 2.5vw, 0.72rem);
   font-weight: 600;
   color: var(--accent);
   opacity: 1; 
@@ -702,9 +703,9 @@ body[data-mode="dark"] .slider::before {
 
 .cell.draft-mode .candidate {
   display: none; 
-  width: 32%;
+  width: 33.333%;
   text-align: center;
-  line-height: 1.2;
+  line-height: 1.05;
 }
 
 .cell.draft-mode .candidate.visible {
@@ -1078,6 +1079,10 @@ footer {
 
   .cell {
     font-size: 2.2rem;
+  }
+
+  .cell.draft-mode {
+    font-size: 0.95rem;
   }
 
   .keyboard-container {
