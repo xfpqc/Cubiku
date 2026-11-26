@@ -1,10 +1,10 @@
-const CACHE_NAME = 'cubiku-v84';
+const CACHE_NAME = 'cubiku-v85';
 
 const ASSETS = [
   './',
   './index.html',
-  './static/style.css?v=84',
-  './static/game.js?v=84',
+  './static/style.css?v=85',
+  './static/game.js?v=85',
   './static/icon-512.png',
   './static/manifest.json'
 ];

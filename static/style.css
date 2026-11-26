@@ -1,5 +1,5 @@
 /* =========================================================
-   Cubiku v84 — Midnight Slate & Paper Light Mode + Proportional Cell Typography
+   Cubiku v84 — Restore Original Pencil Sizing + Proportional Main Digits
    ========================================================= */
 
 *, *::before, *::after {
@@ -689,8 +689,8 @@ body[data-mode="dark"] .slider::before {
   flex-wrap: wrap;
   justify-content: center;
   align-content: center;
-  padding: 4%;
-  font-size: clamp(0.48rem, 21cqmin, 1.25rem);
+  padding: 1px;
+  font-size: clamp(0.6rem, 2.5vw, 0.72rem);
   font-weight: 600;
   color: var(--accent);
   opacity: 1; 
@@ -1077,6 +1077,10 @@ footer {
     border-width: 4px;
     gap: 3px;
     border-radius: 10px;
+  }
+
+  .cell.draft-mode {
+    font-size: 0.95rem;
   }
 
   .keyboard-container {

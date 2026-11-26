@@ -1,5 +1,5 @@
 /**
- * Cubiku Base Game v84 — 3D Sudoku frontend (Logic-graded difficulty + Base64URL Sharing + Tap-to-Hide Timer + Variant Select + Muscle-Memory Shortcuts)
+ * Cubiku Base Game v85 — 3D Sudoku frontend (Logic-graded difficulty + Base64URL Sharing + Tap-to-Hide Timer + Variant Select + Muscle-Memory Shortcuts)
  */
 
 const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
