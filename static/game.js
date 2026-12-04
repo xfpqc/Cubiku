@@ -1,5 +1,5 @@
 /**
- * Cubiku Base Game v87 — 3D Sudoku frontend (Logic-graded difficulty + Base64URL Sharing + Tap-to-Hide Timer + Variant Select + Muscle-Memory Shortcuts)
+ * Cubiku Base Game v88 — 3D Sudoku frontend (Logic-graded difficulty + Base64URL Sharing + Tap-to-Hide Timer + Variant Select + Muscle-Memory Shortcuts)
  */
 
 const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -622,6 +622,7 @@ let stickyKeysEnabled = false;
 let timerHidden = false;
 let pencilMode = false;
 let isGameComplete = false; 
+let isSharedPuzzle = false;
 
 let tutorialMode = false;
 let tutorialStep = 0;
@@ -855,7 +856,8 @@ function saveGame() {
     solvedGrid,
     clues: Array.from(clueSet),
     difficulty: currentDifficulty,
-    timer: timerSeconds
+    timer: timerSeconds,
+    isSharedPuzzle
   };
   localStorage.setItem('cubiku_save', JSON.stringify(saveData));
 }
@@ -920,6 +922,7 @@ function loadGame() {
     solvedGrid = data.solvedGrid || computeSolutionGrid();
     clueSet = new Set(data.clues);
     currentDifficulty = normalizeDifficulty(data.difficulty || "medium");
+    isSharedPuzzle = !!data.isSharedPuzzle;
     timerSeconds = data.timer;
     undoStack = [];
     isGameComplete = false; 
@@ -2021,6 +2024,7 @@ async function newGame() {
   clearSelection();
   tutorialMode = false;
   isGameComplete = false; 
+  isSharedPuzzle = false;
 
   if (window.location.search) {
     window.history.replaceState({}, document.title, window.location.pathname);
@@ -2080,6 +2084,7 @@ function loadGameFromSeed(seedStr, difficultyStr) {
     undoStack = [];
     timerSeconds = 0;
     isGameComplete = false;
+    isSharedPuzzle = true;
     clearSelection(); 
     
     pencilMode = false;
@@ -2160,15 +2165,17 @@ async function checkSolution() {
       clearSelection();
       clearSave(); 
       
-      const diff = (currentDifficulty === 'custom') ? 'medium' : currentDifficulty;
-      stats[diff].wins++;
-      stats[diff].totalTime += timerSeconds;
-      stats[diff].lastTime = timerSeconds;
-      
-      if (stats[diff].bestTime === null || timerSeconds < stats[diff].bestTime) {
-        stats[diff].bestTime = timerSeconds;
+      if (!isSharedPuzzle) {
+        const diff = (currentDifficulty === 'custom') ? 'medium' : currentDifficulty;
+        stats[diff].wins++;
+        stats[diff].totalTime += timerSeconds;
+        stats[diff].lastTime = timerSeconds;
+        
+        if (stats[diff].bestTime === null || timerSeconds < stats[diff].bestTime) {
+          stats[diff].bestTime = timerSeconds;
+        }
+        saveStats();
       }
-      saveStats();
 
     } else {
       showMessage(data.message, 'error');
