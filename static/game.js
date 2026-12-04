@@ -1,5 +1,5 @@
 /**
- * Cubiku Base Game v86 — 3D Sudoku frontend (Logic-graded difficulty + Base64URL Sharing + Tap-to-Hide Timer + Variant Select + Muscle-Memory Shortcuts)
+ * Cubiku Base Game v87 — 3D Sudoku frontend (Logic-graded difficulty + Base64URL Sharing + Tap-to-Hide Timer + Variant Select + Muscle-Memory Shortcuts)
  */
 
 const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -2091,13 +2091,16 @@ function loadGameFromSeed(seedStr, difficultyStr) {
 
     updateKeyboardUI();
 
-    /* The logic grade is authoritative (generated boards are labelled by the same grader);
-       the &d= hint is only used for boards that need guessing (legacy / hand-made links). */
     const grade = gradeStandardPuzzle(seedStr);
-    if (grade.solved) {
+    const normalizedUrlDiff = difficultyStr ? difficultyStr.trim().toLowerCase() : '';
+    if (normalizedUrlDiff === 'casual') {
+      currentDifficulty = 'easy';
+    } else if (DIFFICULTY_KEYS.includes(normalizedUrlDiff)) {
+      currentDifficulty = normalizedUrlDiff;
+    } else if (grade.solved) {
       currentDifficulty = grade.difficulty;
     } else {
-      currentDifficulty = (difficultyStr && DIFFICULTY_KEYS.includes(difficultyStr)) ? difficultyStr : 'fiendish';
+      currentDifficulty = 'fiendish';
     }
     
     let index = 0;
